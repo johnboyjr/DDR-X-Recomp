@@ -1,0 +1,98 @@
+# DDR X recomp - places in the game's program (SLUS_217.67, v1.01) where the runtime steps in.
+# Read by recomp.py; each line here changes the C that is generated for that address, so
+# after editing this file build.bat makes all the game code again.
+# Addresses are in the game's own numbering. What each hook does is in rt/rt.c (and
+# rt/wheels.c, rt/cdvd.c); how they were found is noted next to each group below.
+#
+# address   action    why
+# 'return' = the game function just returns; any other word = calls rt function hle_<word>(c).
+# 'read NAME' = that one load (lbu or lw) returns rt_read_NAME(address, value) instead.
+# 'enter NAME' = rt_enter_NAME(c) runs at the start of that function.
+# 'branch NAME' = that conditional branch is taken when rt_br_NAME(c, game's condition) says so.
+0x0010DA08  return    # libkernel start-up: searches PS2 kernel RAM (syscall 0x83 FindAddress) to patch it; our kernel is in C, nothing to patch
+0x00100B10  loadfile  # load a whole file (only used for the overlays cdrom0:\DATA00-02.BIN): the game's version uses the IOP file service we don't have; rt/cdvd.c reads the disc image instead
+# Song unlocks: the save data keeps one byte per song at 0x52B999 + song number (low 3 bits
+# 1 = unlocked; found from the music wheel's song list, built at 0x1B2910). Every load of
+# those bytes goes through rt_read_unlock (rt.c), which says "unlocked" when the PC options
+# menu's "Unlock" is on, and while a song wheel (converted pack) is selected shows
+# exactly the slots that wheel fills. The save itself is never changed.
+0x001B295C  read  unlock    # music wheel list (normal songs)
+0x001B2A7C  read  unlock    # music wheel list (extra songs)
+0x001B2B84  read  unlock    # music wheel list
+0x001B5B3C  read  unlock
+0x002BD664  read  unlock    # second song list builder (same checks)
+0x002BD764  read  unlock
+0x002BD860  read  unlock
+0x002CF29C  read  unlock
+0x002D27C4  read  unlock
+0x002D2E78  read  unlock
+# The rest of the unlock list follows the songs in the same byte array (same low-3-bits = 1
+# rule): 0x52B999 + 77..82, + 83..94 and + 95..126 (127 bytes in all; the u32 after it at
+# 0x52BA18 is something else). Each part has its own small "is it unlocked" routine with an
+# id -> byte table (tables at 0x39E6C0, 0x390350, 0x39E580); which kinds of extras each part
+# holds (dancers, courses, ...) is not confirmed. With the options menu's "Unlock" set to
+# "Everything" these loads read as unlocked too (rt_read_unlock). Only the routines that
+# list or check what can be picked are hooked - the code that awards unlocks reads the real
+# bytes, so playing still unlocks things in your save as normal.
+0x00328194  read  unlock    # 0x52B999+77..82: is id unlocked (0x328130, table 0x39E6C0)
+0x001E7298  read  unlock    # 0x52B999+83..94: is id unlocked (0x1E7240, table 0x390350)
+0x00328228  read  unlock    # 0x52B999+95..126: is id unlocked (0x3281C0, table 0x39E580)
+0x00328314  read  unlock    # 0x52B999+95..126: list builders (0x328280 and the next three, same table)
+0x003284A4  read  unlock
+0x003285DC  read  unlock
+0x003286FC  read  unlock
+# Song wheels with more than 19 videos (rt/wheels.c): the game has 19 video files, which
+# songs share; as the play screen reads the song's video number (song record +20) the file
+# table entry for that number is pointed at this song's own video, and the video start
+# table lookup (0x196F50, 19 entries) finds every video song.
+0x0018C380  read  movie     # play screen: lw a2,20(s1) - the song's video number, then opens it (archive 3)
+0x00196F94  branch vidstart # video start table lookup: "id differs, try the next entry"
+0x0018E3F4  branch  sunk      # slot 49 (SUNKiSS DROP ~Alison Side~): the game swaps it for slot 50 or 51 (the Japanese / English
+0x0018ECC0  branch  sunk      #   versions, chosen by 0x18FE50). Taken = no swap; a pack song in slot 49 must play itself (wheels.c)
+# Autoplay (PC options menu): the game has its own demo player that presses the steps
+# (step input, function 0x2FC5A0); these switch it on for the players (rt.c, rt_br_ap_*).
+# Same places as the PCSX2 autoplay cheat made earlier. The judgment each step gets is
+# written at el_judge below.
+0x002FCC50  branch  ap_human    # "is this a human player" -> no: the demo presses the steps. Runs every frame of play, so the one-panel shock arrow fix-up for converted songs is done here too (rt.c shock_fixup)
+0x002FCD18  branch  ap_press    # press now? yes once per step, when it is inside the GOOD window; never on shock arrows or steps picked to be missed
+0x002FCD30  branch  ap_skip     # the demo's random 1-in-64 missed step: off
+0x002FBADC  branch  ap_hold     # hold state handled like the demo: freeze arrows finish O.K.
+# EARLY / LATE on screen (PC options menu): where a step's judgment is decided (step judge,
+# function 0x2FF1C0: grade at sp+416, the step at sp+444, player at sp+492, the game's
+# time in s1); rt.c rt_br_el_judge notes whether the step was hit before or after its time,
+# and with autoplay on writes the judgment chosen for the step over the game's (the game
+# reads the grade back from sp+416 after this branch).
+0x002FF6E8  branch  el_judge
+# Precise step timing (PC options menu; rt.c rt_read_judgenow): the step judge's player
+# (a1) is noted as it starts, and the judge's "now" (lw a0,0(fp), before the player's timing
+# offset is added into s1) is moved back by how long ago the pressed arrow really went down.
+0x002FF1C0  enter   judge
+0x002FF2D4  read    judgenow  # judge: lw a0,0(fp) - the game's time now
+# The same judge reads the time again to let notes go: more than 28 units late (0x2FFB38, and
+# 0x300110 as it moves to the next note) and the "39 late" check (0x2FFFD4). Those get the
+# player's timing offset too (rt.c rt_read_latenow; not the precise part, which belongs to a
+# press) - before, only the first read had it, so with a + offset a note could be let go while
+# the judge still counted it as hittable (found by a code review).
+0x002FFB38  read    latenow   # judge: lw a0,0(fp) - note more than 28 late?
+0x002FFFD4  read    latenow   # judge continued (0x2FFBFC): lw v0,0(fp) - 39 late?
+0x00300110  read    latenow   # judge continued (0x3000F0): lw a0,0(fp) - next note more than 28 late?
+# Centre the arrows for one player (PC options menu). The play screen setup (0x2F5B50) gives
+# each player a side, -1 left / +1 right (sp+240), and from it the x offset of everything
+# on that side (-176 / +176 pixels from the middle, kept at 0xA5A440) and the lane positions.
+# Double play already uses side 0 (the middle). These loads of the side read 0 when the
+# option is on and only one player is playing single (rt.c rt_read_center).
+0x002F5D60  read  center
+0x002F5D80  read  center
+0x002F6290  read  center
+0x002F62A0  read  center
+# Extra song wheels (rt/wheels.c). The game runs one "scene" at a time (scene manager at
+# 0x19FE60; scene 11 = song select: set-up 0x2C22E0, per-frame update 0x2C0650, and a scene
+# ends by "next scene" 0x1A0450 + "state 5" 0x1A0250, as its own code does). A wheel
+# switch asked for on the song select screen restarts that scene; the songs are swapped
+# when the scene is set up, before it builds its list.
+0x002C22E0  enter  wheel_setup    # song select is being set up: put the waiting wheel in
+0x002C0650  enter  wheel_update   # song select is running: restart it if a wheel is waiting
+# Versus with a profile on each side (wheels.c "versus with a profile on each side"): the
+# game's record keeping is run once per player, each into its own profile's score tables.
+0x001B10C0  enter   rec       # the game keeps its records (called from 0x301AAC at the end of a stage)
+0x00301AE0  branch  recdone   # first branch after that call: run it again for the other side
